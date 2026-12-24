@@ -14,47 +14,45 @@ from pydantic import BaseModel, SecretStr, StringConstraints
 
 from app import store
 from app.config import Settings, load_settings
-from app.history import ChatHistory
+from app.history import AnswerCache, ChatHistory
 from app.logging_setup import setup_logging
 from app.secret_store import load_groq_key
 
 logger = logging.getLogger("app.api")
-
-LLM_TIMEOUT_SECONDS = 30
-LLM_RETRIES = 2
 
 
 @dataclass
 class Services:
     assistant: object
     documents: list[dict]
+    index_stamp: str = ""
 
 
 def build_services(settings: Settings, key: SecretStr) -> Services:
-    from langchain_groq import ChatGroq
-
+    from app import llm
     from app.agents import build_agents
     from app.embeddings import Embedder
     from app.orchestrator import Orchestrator, RouteDecision
 
-    library = store.PolicyLibrary(store.check_ready(settings), Embedder(settings.embed_model))
+    directory = store.check_ready(settings)
+    library = store.PolicyLibrary(directory, Embedder(settings.embed_model))
     # Some networks advertise IPv6 but stall on it for about 40 seconds per new connection.
     transport = httpx.HTTPTransport(local_address="0.0.0.0") if settings.force_ipv4 else None
-    http_client = httpx.Client(transport=transport, timeout=LLM_TIMEOUT_SECONDS)
+    http_client = httpx.Client(transport=transport, timeout=llm.TIMEOUT_SECONDS)
 
-    def chat_model(name: str) -> ChatGroq:
-        return ChatGroq(model=name, api_key=key, temperature=0, reasoning_effort="low",
-                        request_timeout=LLM_TIMEOUT_SECONDS, max_retries=LLM_RETRIES,
-                        http_client=http_client)
+    def models(first: str) -> list:
+        names = [first, *(name for name in settings.groq_fallback_models if name != first)]
+        return [llm.chat_model(name, key, http_client) for name in names]
 
-    # Routing and combining can use a smaller model, which has its own Groq rate limit.
-    light = chat_model(settings.groq_router_model)
-    retry = {"retry_if_exception_type": (groq.RateLimitError,), "stop_after_attempt": 3,
-             "exponential_jitter_params": {"initial": 15, "max": 30}}
-    orchestrator = Orchestrator(light.with_structured_output(RouteDecision).with_retry(**retry),
-                                build_agents(chat_model(settings.groq_model), library),
-                                light.with_retry(**retry))
-    return Services(orchestrator, [vars(d) for d in library.documents.values()])
+    agent_model, *agent_fallbacks = models(settings.groq_model)
+    router_models = models(settings.groq_router_model)
+    orchestrator = Orchestrator(
+        llm.ResilientModel([m.with_structured_output(RouteDecision) for m in router_models]),
+        build_agents(agent_model, library, [llm.FallbackMiddleware(agent_fallbacks)]),
+        llm.ResilientModel(router_models),
+    )
+    return Services(orchestrator, [vars(d) for d in library.documents.values()],
+                    store.stored_fingerprint(directory) or "")
 
 
 class ChatRequest(BaseModel):
@@ -83,6 +81,7 @@ def create_app(settings: Settings | None = None, services_factory=build_services
         key = load_groq_key(config.secrets_file)
         app.state.settings = config
         app.state.history = ChatHistory(config.data_dir / "chat.db")
+        app.state.cache = AnswerCache(config.data_dir / "chat.db", config.cache_hours * 3600)
         app.state.services = None
         app.state.not_ready = None
         try:
@@ -115,7 +114,14 @@ def create_app(settings: Settings | None = None, services_factory=build_services
 
     @app.exception_handler(groq.RateLimitError)
     async def rate_limited(request: Request, exc: Exception):
-        return error(request, 429, "The language model is busy. Please try again shortly.", exc)
+        from app.llm import is_daily_limit
+
+        if is_daily_limit(exc):
+            message = ("The Groq daily request limit has been reached for every configured model. "
+                       "It resets within 24 hours; a paid Groq tier or another API key removes this limit.")
+        else:
+            message = "The language model is busy (per-minute limit). Please try again in a minute."
+        return error(request, 429, message, exc)
 
     @app.exception_handler(groq.APITimeoutError)
     async def timed_out(request: Request, exc: Exception):
@@ -146,7 +152,7 @@ def create_app(settings: Settings | None = None, services_factory=build_services
                 ready, detail = False, str(exc)
         return {"status": "ready" if ready else "not_ready", "index": detail,
                 "models": [request.app.state.settings.groq_model,
-                           request.app.state.settings.groq_router_model]}
+                           *request.app.state.settings.groq_fallback_models]}
 
     @app.get("/documents")
     def documents(request: Request):
@@ -154,13 +160,22 @@ def create_app(settings: Settings | None = None, services_factory=build_services
 
     @app.post("/chat", response_model=ChatResponse)
     def chat(body: ChatRequest, request: Request):
-        assistant = services(request).assistant
+        current = services(request)
         session_id = body.session_id or uuid.uuid4()
         history: ChatHistory = request.app.state.history
-        reply = assistant.ask(body.question, history.recent(str(session_id)))
+        cache: AnswerCache = request.app.state.cache
+        recent = history.recent(str(session_id))
+        # Only opening questions are cached; follow-ups depend on the conversation.
+        cache_key = cache.key(current.index_stamp, body.question) if not recent else None
+        reply = cache.get(cache_key) if cache_key else None
+        cached = reply is not None
+        if not cached:
+            reply = current.assistant.ask(body.question, recent)
+            if cache_key and reply.complete:
+                cache.put(cache_key, reply)
         history.add_turn(str(session_id), body.question, reply.answer)
-        logger.info("chat id=%s domains=%s citations=%d", request.state.request_id,
-                    reply.domains, len(reply.citations))
+        logger.info("chat id=%s domains=%s citations=%d cached=%s", request.state.request_id,
+                    reply.domains, len(reply.citations), cached)
         return ChatResponse(
             answer=reply.answer,
             citations=[CitationOut(file=c.file, page=c.page) for c in reply.citations],

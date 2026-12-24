@@ -81,6 +81,7 @@ class Reply:
     answer: str
     citations: list[Citation]
     domains: list[str]
+    complete: bool = True
 
 
 class Orchestrator:
@@ -93,7 +94,7 @@ class Orchestrator:
     def ask(self, question: str, history: list[tuple[str, str]]) -> Reply:
         decision = self._route(question, history)
         if decision is None:
-            return Reply(REPHRASE, [], [])
+            return Reply(REPHRASE, [], [], complete=False)
         logger.info("route type=%s domains=%s", decision.request_type,
                     [task.domain for task in decision.tasks])
         if decision.request_type != "policy":
@@ -116,7 +117,7 @@ class Orchestrator:
         if failed:
             answer += ("\n\nNote: the " + ", ".join(failed)
                        + " policy could not be checked right now, so this answer may be incomplete.")
-        return Reply(answer, citations, [a.domain for a in answers])
+        return Reply(answer, citations, [a.domain for a in answers], complete=not failed)
 
     def _route(self, question, history) -> RouteDecision | None:
         conversation = "\n".join(f"{role}: {content}" for role, content in history) or "(none)"

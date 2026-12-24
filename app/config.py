@@ -26,7 +26,10 @@ class Settings:
     secrets_file: Path = Path.home() / ".secrets" / "hr-agent.env"
     groq_model: str = "openai/gpt-oss-120b"
     groq_router_model: str = "openai/gpt-oss-120b"
+    groq_fallback_models: tuple[str, ...] = ("qwen/qwen3.8-27b", "openai/gpt-oss-20b")
     force_ipv4: bool = True
+    cache_hours: float = 24
+
     def __post_init__(self):
         if not self.chunk_delimiter:
             raise ValueError("CHUNK_DELIMITER must not be empty")
@@ -38,10 +41,7 @@ def load_settings() -> Settings:
     env = os.environ.get
     chunk_size = int(env("CHUNK_SIZE", "400"))
     return Settings(
-        policy_dir=Path(env(
-            "POLICY_DIR",
-            r"C:\Users\DhanrajMA\Documents\Enterprise_HR_Policy_Suite_40K\Enterprise_HR_Policies",
-        )),
+        policy_dir=Path(env("POLICY_DIR", str(PROJECT_ROOT / "policies"))),
         data_dir=Path(env("DATA_DIR", str(PROJECT_ROOT / "data"))),
         log_dir=Path(env("LOG_DIR", str(PROJECT_ROOT / "logs"))),
         embed_model=env("EMBED_MODEL", "BAAI/bge-large-en-v1.5"),
@@ -52,5 +52,11 @@ def load_settings() -> Settings:
         secrets_file=Path(env("SECRETS_FILE", str(Path.home() / ".secrets" / "hr-agent.env"))),
         groq_model=env("GROQ_MODEL", "openai/gpt-oss-120b"),
         groq_router_model=env("GROQ_ROUTER_MODEL", "openai/gpt-oss-120b"),
+        groq_fallback_models=tuple(
+            name.strip()
+            for name in env("GROQ_FALLBACK_MODELS", "qwen/qwen3.8-27b,openai/gpt-oss-20b").split(",")
+            if name.strip()
+        ),
         force_ipv4=env("FORCE_IPV4", "true").lower() in ("1", "true", "yes"),
+        cache_hours=float(env("CACHE_HOURS", "24")),
     )

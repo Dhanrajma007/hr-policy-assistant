@@ -17,15 +17,17 @@ REQUEST = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions
 
 
 class FakeAssistant:
-    def __init__(self, error=None):
+    def __init__(self, error=None, complete=True):
         self.error = error
+        self.complete = complete
         self.histories = []
 
     def ask(self, question, history):
         self.histories.append(history)
         if self.error:
             raise self.error
-        return Reply(f"Answer {len(history)}", [Citation(DOCUMENTS["leave"], 2)], ["leave"])
+        return Reply(f"Answer {len(history)}", [Citation(DOCUMENTS["leave"], 2)], ["leave"],
+                     complete=self.complete)
 
 
 @pytest.fixture
@@ -66,6 +68,31 @@ def test_chat_returns_answer_and_keeps_session_history(client_for, settings):
                                       ("assistant", "Answer 0")]
     assert client.get("/health").json()["status"] == "ready"
     assert client.get("/documents").json() == [{"domain": "leave"}]
+
+
+@pytest.mark.parametrize("complete, calls", [(True, 1), (False, 2)])
+def test_repeated_opening_question_is_served_from_cache(client_for, complete, calls):
+    assistant = FakeAssistant(complete=complete)
+    client = client_for(assistant)
+
+    first = client.post("/chat", json={"question": "How much sick leave?"})
+    second = client.post("/chat", json={"question": "  how much SICK leave  "})
+    client.post("/chat", json={"question": "How much sick leave?",
+                               "session_id": first.json()["session_id"]})
+
+    assert second.json()["answer"] == first.json()["answer"]
+    assert second.json()["citations"] == first.json()["citations"]
+    assert len(assistant.histories) == calls + 1
+
+
+def test_daily_limit_message_differs_from_minute_limit(client_for):
+    from test_llm import rate_limit
+
+    daily = client_for(FakeAssistant(rate_limit(daily=True))).post("/chat", json={"question": "a"})
+    minute = client_for(FakeAssistant(rate_limit(daily=False))).post("/chat", json={"question": "b"})
+
+    assert daily.status_code == minute.status_code == 429
+    assert "daily" in daily.json()["detail"] and "minute" in minute.json()["detail"]
 
 
 @pytest.mark.parametrize("body", [

@@ -15,8 +15,7 @@ calculations, approvals, PDF upload, OCR, deployment.
 - All four milestones run and can be demonstrated.
 
 ## 2. Knowledge sources
-Folder (configurable as `POLICY_DIR`):
-`C:\Users\DhanrajMA\Documents\Enterprise_HR_Policy_Suite_40K\Enterprise_HR_Policies`
+Folder: [`policies/`](policies/) in this repository (override with `POLICY_DIR`).
 
 | Domain key | File (allowlist) |
 |---|---|
@@ -130,7 +129,8 @@ The specialization examples must be checked against the PDF contents.
 | GET /health | Index and configuration readiness, without secret values |
 
 Questions must be 1 to 1000 characters. The last 6 messages per session are kept
-in SQLite. Session IDs are random UUIDs, and no endpoint lists sessions.
+in SQLite. Opening questions (no history) are cached for `CACHE_HOURS`, keyed by the
+normalized question and the index fingerprint. Session IDs are random UUIDs, and no endpoint lists sessions.
 Ingestion is a command-line step, not an endpoint.
 
 ## 7. Secrets
@@ -155,7 +155,7 @@ Ingestion is a command-line step, not an endpoint.
 | Allowlisted PDF missing, corrupt or without text | Ingestion fails, names the file, keeps the previous index |
 | Index missing or stale | `/health` reports not ready; `/chat` returns 503 |
 | Secrets file or Groq key missing | Startup fails with a clear message |
-| Groq 429 or timeout | 30 s timeout and 2 SDK retries; rate-limited model calls are retried after 15 s and 30 s; then 429 or 504 |
+| Groq 429 or timeout | 30 s timeout; fall back across `GROQ_FALLBACK_MODELS`; wait 10 s and 20 s if a model is only minute-limited; fail at once when all are out of daily quota; then 429 (says per-minute or daily) or 504 |
 | One of several sub-agents fails | Partial answer that names the missing domain |
 | Invalid input | 422 |
 | Unexpected error | 500 with `request_id`, no stack trace |

@@ -3,9 +3,7 @@ import logging
 import time
 from dataclasses import dataclass
 
-import groq
 from langchain.agents import create_agent
-from langchain.agents.middleware import ModelRetryMiddleware
 from langchain_core.language_models import BaseChatModel
 from langgraph.errors import GraphRecursionError
 
@@ -61,10 +59,12 @@ class AgentAnswer:
 
 
 class SubAgent:
-    def __init__(self, domain: str, model: BaseChatModel, library: PolicyLibrary):
+    def __init__(self, domain: str, model: BaseChatModel, library: PolicyLibrary,
+                 middleware: list | None = None):
         self.domain = domain
         self.model = model
         self.library = library
+        self.middleware = middleware or []
         self.prompt = (
             f"You are the {domain} specialist for company HR policy questions, covering "
             f"{SPECIALISATIONS[domain]}. Your source is {DOCUMENTS[domain]}.\n\n{RULES}\n"
@@ -75,7 +75,7 @@ class SubAgent:
         trace = ToolTrace()
         agent = create_agent(self.model, build_tools(self.library, self.domain, trace),
                              system_prompt=self.prompt, name=f"{self.domain}_agent",
-                             middleware=[rate_limit_retry()])
+                             middleware=self.middleware)
         started = time.monotonic()
         try:
             state = agent.invoke({"messages": [{"role": "user", "content": question}]},
@@ -96,17 +96,12 @@ class SubAgent:
         return AgentAnswer(self.domain, text, citations, trace.calls)
 
 
-def rate_limit_retry() -> ModelRetryMiddleware:
-    # Groq's per-minute token limit resets within a minute; the SDK's own retries give up sooner.
-    return ModelRetryMiddleware(max_retries=2, retry_on=(groq.RateLimitError,), on_failure="error",
-                                initial_delay=15, backoff_factor=2, max_delay=30)
-
-
 def message_text(content) -> str:
     if isinstance(content, str):
         return content
     return "".join(part.get("text", "") for part in content if isinstance(part, dict))
 
 
-def build_agents(model: BaseChatModel, library: PolicyLibrary) -> dict[str, SubAgent]:
-    return {domain: SubAgent(domain, model, library) for domain in DOCUMENTS}
+def build_agents(model: BaseChatModel, library: PolicyLibrary,
+                 middleware: list | None = None) -> dict[str, SubAgent]:
+    return {domain: SubAgent(domain, model, library, middleware) for domain in DOCUMENTS}

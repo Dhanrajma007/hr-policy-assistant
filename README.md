@@ -27,18 +27,20 @@ Streamlit ──► FastAPI /chat ──► Orchestrator (router) ──► 1–
 ## Prerequisites
 
 - Windows, macOS or Linux with **Python 3.13**
-- A free **Groq API key** from https://console.groq.com/keys
-- The policy PDFs in one folder (by default
-  `C:\Users\DhanrajMA\Documents\Enterprise_HR_Policy_Suite_40K\Enterprise_HR_Policies`).
-  Only these six files are indexed:
-  `00_Master_HR_Policy_Index_and_Governance_Guide.pdf`,
-  `01_Code_of_Business_Conduct_and_Ethics_Policy.pdf`,
-  `02_Equal_Employment_Opportunity_Anti_Harassment_Policy.pdf`,
-  `03_Global_Leave_Attendance_and_Flexible_Work_Policy.pdf`,
-  `04_Travel_and_Business_Expense_Reimbursement_Policy.pdf`,
-  `07_Compensation_Benefits_and_Payroll_Governance_Policy.pdf`
+- A free **Groq API key** (steps below)
+- The six policy PDFs are included in [`policies/`](policies/). To use another folder, set
+  `POLICY_DIR`.
 
 ## Setup
+
+### 1. Get a Groq API key (free, about 2 minutes)
+
+1. Go to https://console.groq.com and sign up with Google, GitHub or email.
+2. Open **API Keys** (https://console.groq.com/keys) and click **Create API Key**.
+3. Give it a name such as `hr-policy-assistant`, then copy the key, which starts with `gsk_`.
+   It's shown only once.
+
+### 2. Install
 
 ```powershell
 git clone https://github.com/Dhanrajma007/hr-policy-assistant.git
@@ -48,21 +50,23 @@ py -3.13 -m venv .venv                # macOS/Linux: python3.13 -m venv .venv
 pip install -r requirements.txt
 ```
 
-Store the Groq key **outside the project**, in `~/.secrets/hr-agent.env`
-(on Windows, `C:\Users\<you>\.secrets\hr-agent.env`):
+### 3. Store the key outside the project
+
+Create `~/.secrets/hr-agent.env` (on Windows, `C:\Users\<you>\.secrets\hr-agent.env`)
+containing one line:
 
 ```
 GROQ_API_KEY=gsk_your_key_here
 ```
 
-The app reads the key only at startup, never puts it in environment variables, and never
-logs or returns it. Don't commit this file or share its contents.
-
-If your PDFs are in another folder, set `POLICY_DIR` before running anything:
+PowerShell one-liner (replace the key):
 
 ```powershell
-$env:POLICY_DIR = "D:\path\to\Enterprise_HR_Policies"     # macOS/Linux: export POLICY_DIR=...
+New-Item -ItemType Directory -Force "$HOME\.secrets" | Out-Null; Set-Content "$HOME\.secrets\hr-agent.env" "GROQ_API_KEY=gsk_your_key_here"
 ```
+
+The app reads the key only at startup, never puts it in environment variables, and never
+logs or returns it. Don't commit this file or share its contents.
 
 ## Run
 
@@ -93,7 +97,7 @@ python -m app.search --domain leave "parental leave" --top-k 3
 ## Testing
 
 ```powershell
-pytest -m "not live"     # 40 unit tests; fake LLM and embedder, no network, about 2 seconds
+pytest -m "not live"     # 49 unit tests; fake LLM and embedder, no network, about 2 seconds
 pytest -m live           # real model, PDFs and Groq; uses about 40 Groq requests
 python -m evals.run      # retrieval eval, no LLM: hit@4 and MRR per policy question
 python -m evals.run --full --delay 20     # end-to-end eval of 22 questions via the API
@@ -136,9 +140,11 @@ Failure checks (run from a terminal):
 
 | Variable | Default |
 |---|---|
-| `POLICY_DIR` | the folder above |
+| `POLICY_DIR` | `./policies` |
 | `SECRETS_FILE` | `~/.secrets/hr-agent.env` |
 | `GROQ_MODEL` / `GROQ_ROUTER_MODEL` | `openai/gpt-oss-120b` |
+| `GROQ_FALLBACK_MODELS` | `qwen/qwen3.8-27b,openai/gpt-oss-20b` |
+| `CACHE_HOURS` | `24` (0 turns off the answer cache) |
 | `EMBED_MODEL` | `BAAI/bge-large-en-v1.5` |
 | `CHUNK_DELIMITER` / `CHUNK_SIZE` / `CHUNK_OVERLAP` | blank line / 400 / one-fifth of size |
 | `DATA_DIR` / `LOG_DIR` | `./data` / `./logs` |
@@ -147,21 +153,37 @@ Failure checks (run from a terminal):
 
 Run `python -m app.ingest` again after changing the model or chunking settings.
 
+## Reliability and response time
+
+- **Typical response:** about 2 seconds for a one-policy question, 5–25 seconds for a
+  question that needs two or three policies, and under 0.5 seconds for greetings and other
+  fixed replies.
+- **Model fallback:** each call tries `GROQ_MODEL` first, then each of
+  `GROQ_FALLBACK_MODELS`. It moves on after a rate limit, timeout, connection error or
+  Groq server error. Each model has its own Groq quota.
+- **Rate limits:** if a model hit its per-minute limit, the bot waits 10 s and then 20 s and
+  tries again. If every model is out of its daily quota, it fails at once instead of waiting.
+- **Answer cache:** a repeated opening question is answered from SQLite in milliseconds,
+  with no Groq request. The cache clears automatically when the index is rebuilt.
+
 ## Troubleshooting
 
-- **HTTP 429 "The language model is busy":** the Groq free tier allows about 8,000 tokens
-  per minute and 100 requests per day for each model. One policy question uses 3–5
-  requests. Wait a minute, or set `GROQ_ROUTER_MODEL=openai/gpt-oss-20b` to spread the load
-  across two models.
-- **First request is slow:** the embedding model loads at startup, which takes about 10
-  seconds.
-- **Logs** are written to `logs/app.log`. They record request IDs, routes, tool names and
-  timings, but never questions, answers, document text or keys.
+- **HTTP 429:** the Groq free tier allows about 8,000 tokens per minute and 100 requests per
+  day for each model, and one policy question uses 3–5 requests.
+  - "per-minute limit": wait a minute.
+  - "daily request limit": every model is out of quota. Wait for the reset (within 24
+    hours), use another key, or upgrade to Groq's paid Developer tier.
+- **Slow responses (20–80 s):** the bot is waiting out a per-minute limit. This happens
+  when many questions are asked back to back on the free tier.
+- **Startup takes about 10 seconds** while the embedding model loads.
+- **Logs** are written to `logs/app.log`. They record request IDs, routes, tool names,
+  model fallbacks and timings, but never questions, answers, document text or keys.
 
 ## Project layout
 
 ```
-app/        config, ingest, chunking, embeddings, store, tools, agents, orchestrator, API
+app/        config, ingest, chunking, embeddings, store, tools, agents, orchestrator, llm, API
+policies/   the six indexed HR policy PDFs
 ui/         Streamlit chat
 evals/      dataset.jsonl and the eval runner
 tests/      unit tests and live tests (pytest -m live)
