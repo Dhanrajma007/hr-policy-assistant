@@ -2,7 +2,7 @@
 
 Answers HR policy questions from the policy PDFs. See [SPEC.md](SPEC.md).
 
-**Status:** Milestone M1 (ingestion and search). No LLM or Groq key is used yet.
+**Status:** Milestone M2 (search, leave agent and API).
 
 ## Setup
 
@@ -12,12 +12,15 @@ py -3.13 -m venv .venv
 pip install -r requirements.txt
 ```
 
+Put `GROQ_API_KEY=...` in `~/.secrets/hr-agent.env`. Never commit or print it.
+
 ## Run
 
 ```powershell
 python -m app.ingest                                      # first run downloads the model
 python -m app.search --domain leave "parental leave"
 python -m app.search --domain travel "expense deadline" --top-k 2
+uvicorn app.main:app                                      # then open http://127.0.0.1:8000/docs
 ```
 
 Domains: `governance`, `conduct`, `eeo`, `leave`, `travel`, `compensation`.

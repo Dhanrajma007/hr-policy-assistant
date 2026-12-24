@@ -15,6 +15,7 @@ HNSW_EF_CONSTRUCTION = 200
 HNSW_EF_SEARCH = 64
 DEFAULT_TOP_K = 4
 MAX_TOP_K = 8
+SCHEMA_VERSION = 2
 
 
 class IndexNotReadyError(Exception):
@@ -45,6 +46,7 @@ def fingerprint(settings: Settings) -> str:
         "size": settings.chunk_size,
         "overlap": settings.chunk_overlap,
         "hnsw": [HNSW_M, HNSW_EF_CONSTRUCTION, HNSW_EF_SEARCH],
+        "schema": SCHEMA_VERSION,
     }, sort_keys=True)
 
 
@@ -79,10 +81,17 @@ def write_index(directory: Path, documents: list[dict], stamp: str) -> None:
             CREATE TABLE chunks (domain TEXT NOT NULL, position INTEGER NOT NULL,
                                  page INTEGER NOT NULL, text TEXT NOT NULL,
                                  PRIMARY KEY (domain, position));
+            CREATE TABLE pages (domain TEXT NOT NULL, page INTEGER NOT NULL,
+                                text TEXT NOT NULL, PRIMARY KEY (domain, page));
         """)
         for doc in documents:
             db.execute("INSERT INTO documents VALUES (?, ?, ?)",
                        (doc["domain"], doc["file"], doc["pages"]))
+            db.executemany(
+                "INSERT INTO pages VALUES (?, ?, ?)",
+                [(doc["domain"], number, text)
+                 for number, text in enumerate(doc["page_texts"], start=1)],
+            )
             db.executemany(
                 "INSERT INTO chunks VALUES (?, ?, ?, ?)",
                 [(doc["domain"], position, page, text)
@@ -107,12 +116,13 @@ def check_ready(settings: Settings) -> Path:
 
 
 def search(directory: Path, domain: str, query_vector: np.ndarray,
-           top_k: int = DEFAULT_TOP_K) -> list[SearchResult]:
+           top_k: int = DEFAULT_TOP_K, index: faiss.Index | None = None) -> list[SearchResult]:
     if domain not in DOCUMENTS:
         raise ValueError(f"Unknown domain: {domain}")
     if not 1 <= top_k <= MAX_TOP_K:
         raise ValueError(f"top_k must be between 1 and {MAX_TOP_K}")
-    index = faiss.read_index(str(directory / f"{domain}.faiss"))
+    if index is None:
+        index = faiss.read_index(str(directory / f"{domain}.faiss"))
     scores, positions = index.search(query_vector, min(top_k, index.ntotal))
     results = []
     with closing(sqlite3.connect(directory / "policies.db")) as db:
@@ -126,3 +136,38 @@ def search(directory: Path, domain: str, query_vector: np.ndarray,
             ).fetchone()
             results.append(SearchResult(text, file, page, float(score)))
     return results
+
+
+@dataclass(frozen=True)
+class PolicyDocument:
+    domain: str
+    file: str
+    pages: int
+
+
+class PolicyLibrary:
+    """Read-only access to a built index, loaded once and shared across requests."""
+
+    def __init__(self, directory: Path, embedder):
+        self.directory = directory
+        self.embedder = embedder
+        self.indexes = {d: faiss.read_index(str(directory / f"{d}.faiss")) for d in DOCUMENTS}
+        with closing(sqlite3.connect(directory / "policies.db")) as db:
+            rows = db.execute("SELECT domain, file, pages FROM documents").fetchall()
+        self.documents = {domain: PolicyDocument(domain, file, pages) for domain, file, pages in rows}
+
+    def search(self, domain: str, query: str, top_k: int = DEFAULT_TOP_K) -> list[SearchResult]:
+        if domain not in DOCUMENTS:
+            raise ValueError(f"Unknown domain: {domain}")
+        return search(self.directory, domain, self.embedder.embed_query(query), top_k,
+                      self.indexes[domain])
+
+    def page(self, domain: str, page: int) -> str:
+        document = self.documents.get(domain)
+        if document is None:
+            raise ValueError(f"Unknown domain: {domain}")
+        if not 1 <= page <= document.pages:
+            raise ValueError(f"{document.file} has pages 1 to {document.pages}")
+        with closing(sqlite3.connect(self.directory / "policies.db")) as db:
+            return db.execute("SELECT text FROM pages WHERE domain = ? AND page = ?",
+                              (domain, page)).fetchone()[0]

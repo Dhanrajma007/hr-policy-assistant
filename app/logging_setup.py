@@ -7,7 +7,8 @@ from pathlib import Path
 def setup_logging(log_dir: Path) -> None:
     """Send app logs to console and a rotating file; keep libraries at WARNING."""
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(errors="replace")
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     log_dir.mkdir(parents=True, exist_ok=True)
     handlers = [
         logging.StreamHandler(),

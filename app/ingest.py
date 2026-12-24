@@ -7,7 +7,7 @@ import time
 from pypdf import PdfReader
 
 from app import store
-from app.chunking import chunk_page, split_paragraphs
+from app.chunking import chunk_page, clean_page, split_paragraphs
 from app.config import DOCUMENTS, Settings, load_settings
 from app.logging_setup import setup_logging
 
@@ -71,6 +71,7 @@ def ingest(settings: Settings, embedder_factory) -> str:
             "domain": domain,
             "file": name,
             "pages": len(pages[domain]),
+            "page_texts": [clean_page(text) for text in pages[domain]],
             "chunks": chunks,
             "vectors": embedder.embed_documents([text for _, text in chunks]),
         })

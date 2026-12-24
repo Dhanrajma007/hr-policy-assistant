@@ -17,6 +17,10 @@ def split_paragraphs(text: str, delimiter: str) -> list[str]:
     return [part.strip() for part in normalize(text).split(delimiter) if part.strip()]
 
 
+def clean_page(text: str) -> str:
+    return re.sub(r"\n{3,}", "\n\n", normalize(text)).strip()
+
+
 def _split_by_tokens(text: str, limit: int, token_spans: TokenSpans) -> list[str]:
     spans = token_spans(text)
     pieces, first = [], 0

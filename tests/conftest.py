@@ -1,10 +1,47 @@
+import itertools
 import re
 import zlib
 
 import numpy as np
 import pytest
+from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import AIMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
 
+from app import store
 from app.config import DOCUMENTS, Settings
+from app.ingest import ingest
+
+FAKE_KEY = "gsk_FAKE_TEST_KEY_never_real_123"
+
+
+class ScriptedModel(BaseChatModel):
+    """Chat model that replays scripted replies; a reply may be a function of the messages."""
+
+    replies: list
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        reply = self.replies.pop(0)
+        if callable(reply):
+            reply = reply(messages)
+        if isinstance(reply, str):
+            reply = AIMessage(content=reply)
+        return ChatResult(generations=[ChatGeneration(message=reply)])
+
+    def bind_tools(self, tools, **kwargs):
+        return self
+
+    @property
+    def _llm_type(self):
+        return "scripted"
+
+
+def tool_call(name, **args):
+    call_id = f"call_{next(CALL_IDS)}"
+    return AIMessage(content="", tool_calls=[{"name": name, "args": args, "id": call_id}])
+
+
+CALL_IDS = itertools.count()
 
 
 def word_spans(text):
@@ -69,4 +106,11 @@ def settings(tmp_path):
     return Settings(
         policy_dir=policy_dir, data_dir=tmp_path / "data", log_dir=tmp_path / "logs",
         embed_model="fake", chunk_delimiter="\n\n", chunk_size=400, chunk_overlap=80,
+        secrets_file=tmp_path / "hr-agent.env",
     )
+
+
+@pytest.fixture
+def library(settings):
+    ingest(settings, FakeEmbedder)
+    return store.PolicyLibrary(store.check_ready(settings), FakeEmbedder())
