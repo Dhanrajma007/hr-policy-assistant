@@ -1,0 +1,49 @@
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+DOCUMENTS = {
+    "governance": "00_Master_HR_Policy_Index_and_Governance_Guide.pdf",
+    "conduct": "01_Code_of_Business_Conduct_and_Ethics_Policy.pdf",
+    "eeo": "02_Equal_Employment_Opportunity_Anti_Harassment_Policy.pdf",
+    "leave": "03_Global_Leave_Attendance_and_Flexible_Work_Policy.pdf",
+    "travel": "04_Travel_and_Business_Expense_Reimbursement_Policy.pdf",
+    "compensation": "07_Compensation_Benefits_and_Payroll_Governance_Policy.pdf",
+}
+
+
+@dataclass(frozen=True)
+class Settings:
+    policy_dir: Path
+    data_dir: Path
+    log_dir: Path
+    embed_model: str
+    chunk_delimiter: str
+    chunk_size: int
+    chunk_overlap: int
+
+    def __post_init__(self):
+        if not self.chunk_delimiter:
+            raise ValueError("CHUNK_DELIMITER must not be empty")
+        if not 0 <= self.chunk_overlap < self.chunk_size <= 510:
+            raise ValueError("Require 0 <= CHUNK_OVERLAP < CHUNK_SIZE <= 510")
+
+
+def load_settings() -> Settings:
+    env = os.environ.get
+    chunk_size = int(env("CHUNK_SIZE", "400"))
+    return Settings(
+        policy_dir=Path(env(
+            "POLICY_DIR",
+            r"C:\Users\DhanrajMA\Documents\Enterprise_HR_Policy_Suite_40K\Enterprise_HR_Policies",
+        )),
+        data_dir=Path(env("DATA_DIR", str(PROJECT_ROOT / "data"))),
+        log_dir=Path(env("LOG_DIR", str(PROJECT_ROOT / "logs"))),
+        embed_model=env("EMBED_MODEL", "BAAI/bge-large-en-v1.5"),
+        # Allows "\n\n" to be typed literally in a shell variable.
+        chunk_delimiter=env("CHUNK_DELIMITER", "\n\n").replace("\\n", "\n"),
+        chunk_size=chunk_size,
+        chunk_overlap=int(env("CHUNK_OVERLAP", str(chunk_size // 5))),
+    )
