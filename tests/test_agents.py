@@ -18,7 +18,7 @@ def test_keeps_retrieved_citations_and_drops_invented_ones(library):
         return f"Two weeks notice [{LEAVE}, p. 2]. Also [{TRAVEL}, p. 1] and [made_up.pdf, p. 9]."
 
     model = ScriptedModel(replies=[
-        tool_call("search_leave_flexwork", query="leave appendix page two"),
+        tool_call("search_leave_flexwork", query="leave appendix page two", top_k=50),
         tool_call("get_policy_page", domain="travel", page=1),
         final,
     ])
@@ -28,6 +28,15 @@ def test_keeps_retrieved_citations_and_drops_invented_ones(library):
     assert result.citations == [Citation(LEAVE, 2)]
     assert result.tool_calls == ["search_leave_flexwork", "get_policy_page"]
     assert seen["tool_outputs"][1].startswith("Refused")
+
+
+def test_answer_without_inline_citations_cites_pages_read(library):
+    model = ScriptedModel(replies=[
+        tool_call("search_leave_flexwork", query="leave appendix page two", top_k=1),
+        "Two weeks notice is needed.",
+    ])
+    result = SubAgent("leave", model, library).answer("How much notice?")
+    assert result.citations == [Citation(LEAVE, 2)]
 
 
 def test_not_found_answer_has_no_citations(library):

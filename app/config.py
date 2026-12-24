@@ -25,6 +25,7 @@ class Settings:
     chunk_overlap: int
     secrets_file: Path = Path.home() / ".secrets" / "hr-agent.env"
     groq_model: str = "openai/gpt-oss-120b"
+    groq_router_model: str = "openai/gpt-oss-120b"
     force_ipv4: bool = True
     def __post_init__(self):
         if not self.chunk_delimiter:
@@ -50,5 +51,6 @@ def load_settings() -> Settings:
         chunk_overlap=int(env("CHUNK_OVERLAP", str(chunk_size // 5))),
         secrets_file=Path(env("SECRETS_FILE", str(Path.home() / ".secrets" / "hr-agent.env"))),
         groq_model=env("GROQ_MODEL", "openai/gpt-oss-120b"),
+        groq_router_model=env("GROQ_ROUTER_MODEL", "openai/gpt-oss-120b"),
         force_ipv4=env("FORCE_IPV4", "true").lower() in ("1", "true", "yes"),
     )

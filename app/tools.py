@@ -28,19 +28,23 @@ SEARCH_TOOLS = {
 
 class SearchInput(BaseModel):
     query: str = Field(min_length=1, max_length=500, description="What to look for, in plain words.")
-    top_k: int = Field(DEFAULT_TOP_K, ge=1, le=MAX_TOP_K, description="Number of passages to return.")
+    # No schema maximum: Groq rejects the whole model turn if an argument breaks the schema.
+    top_k: int = Field(DEFAULT_TOP_K, description=f"Number of passages to return, 1 to {MAX_TOP_K}.")
 
 
 class PageInput(BaseModel):
     domain: str = Field(description="Domain key of the policy document, for example 'leave'.")
-    page: int = Field(ge=1, description="Page number from a search result.")
+    page: int = Field(description="Page number from a search result.")
 
 
 @dataclass
 class ToolTrace:
-    """What one sub-agent retrieved during one request."""
-    retrieved: set[Citation] = field(default_factory=set)
+    """What one sub-agent retrieved during one request, in retrieval order."""
+    retrieved: dict[Citation, None] = field(default_factory=dict)
     calls: list[str] = field(default_factory=list)
+
+    def add(self, citation: Citation) -> None:
+        self.retrieved.setdefault(citation, None)
 
 
 def _format(results) -> str:
@@ -56,8 +60,9 @@ def build_tools(library: PolicyLibrary, domain: str, trace: ToolTrace) -> list[S
 
     def search(query: str, top_k: int = DEFAULT_TOP_K) -> str:
         trace.calls.append(name)
-        results = library.search(domain, query, top_k)
-        trace.retrieved.update(Citation(r.file, r.page) for r in results)
+        results = library.search(domain, query, min(max(top_k, 1), MAX_TOP_K))
+        for r in results:
+            trace.add(Citation(r.file, r.page))
         logger.info("tool=%s results=%d", name, len(results))
         return _format(results)
 
@@ -71,7 +76,7 @@ def build_tools(library: PolicyLibrary, domain: str, trace: ToolTrace) -> list[S
         except ValueError as error:
             return f"Error: {error}"
         file = library.documents[domain].file
-        trace.retrieved.add(Citation(file, page))
+        trace.add(Citation(file, page))
         logger.info("tool=get_policy_page page=%d", page)
         return f"[{file}, p. {page}]\n{text}"
 

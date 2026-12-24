@@ -2,7 +2,7 @@
 
 Answers HR policy questions from the policy PDFs. See [SPEC.md](SPEC.md).
 
-**Status:** Milestone M2 (search, leave agent and API).
+**Status:** Milestone M3 (orchestrator routing to six specialist agents).
 
 ## Setup
 

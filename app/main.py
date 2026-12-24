@@ -35,17 +35,26 @@ def build_services(settings: Settings, key: SecretStr) -> Services:
 
     from app.agents import build_agents
     from app.embeddings import Embedder
-    from app.orchestrator import SingleAgentAssistant
+    from app.orchestrator import Orchestrator, RouteDecision
 
     library = store.PolicyLibrary(store.check_ready(settings), Embedder(settings.embed_model))
     # Some networks advertise IPv6 but stall on it for about 40 seconds per new connection.
     transport = httpx.HTTPTransport(local_address="0.0.0.0") if settings.force_ipv4 else None
-    model = ChatGroq(model=settings.groq_model, api_key=key, temperature=0,
-                     request_timeout=LLM_TIMEOUT_SECONDS, max_retries=LLM_RETRIES,
-                     http_client=httpx.Client(transport=transport, timeout=LLM_TIMEOUT_SECONDS))
-    agents = build_agents(model, library)
-    return Services(SingleAgentAssistant(agents["leave"]),
-                    [vars(d) for d in library.documents.values()])
+    http_client = httpx.Client(transport=transport, timeout=LLM_TIMEOUT_SECONDS)
+
+    def chat_model(name: str) -> ChatGroq:
+        return ChatGroq(model=name, api_key=key, temperature=0, reasoning_effort="low",
+                        request_timeout=LLM_TIMEOUT_SECONDS, max_retries=LLM_RETRIES,
+                        http_client=http_client)
+
+    # Routing and combining can use a smaller model, which has its own Groq rate limit.
+    light = chat_model(settings.groq_router_model)
+    retry = {"retry_if_exception_type": (groq.RateLimitError,), "stop_after_attempt": 3,
+             "exponential_jitter_params": {"initial": 15, "max": 30}}
+    orchestrator = Orchestrator(light.with_structured_output(RouteDecision).with_retry(**retry),
+                                build_agents(chat_model(settings.groq_model), library),
+                                light.with_retry(**retry))
+    return Services(orchestrator, [vars(d) for d in library.documents.values()])
 
 
 class ChatRequest(BaseModel):
@@ -136,7 +145,8 @@ def create_app(settings: Settings | None = None, services_factory=build_services
             except store.IndexNotReadyError as exc:
                 ready, detail = False, str(exc)
         return {"status": "ready" if ready else "not_ready", "index": detail,
-                "model": request.app.state.settings.groq_model}
+                "models": [request.app.state.settings.groq_model,
+                           request.app.state.settings.groq_router_model]}
 
     @app.get("/documents")
     def documents(request: Request):

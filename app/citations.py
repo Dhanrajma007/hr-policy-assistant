@@ -3,7 +3,8 @@ from dataclasses import dataclass
 
 NOT_FOUND = "I could not find this in the indexed HR policies."
 
-CITATION = re.compile(r"\[([^\[\]]+?\.pdf),\s*p\.\s*(\d+)\]")
+# Some models write citations with 【】 instead of square brackets.
+CITATION = re.compile(r"[\[【]([^\[\]【】]+?\.pdf),\s*p\.\s*(\d+)[\]】]")
 
 
 @dataclass(frozen=True)
@@ -22,7 +23,7 @@ def validate_citations(answer: str, retrieved: set[Citation]) -> tuple[str, list
             return "\x00"
         if citation not in kept:
             kept.append(citation)
-        return match.group(0)
+        return f"[{citation.file}, p. {citation.page}]"
 
     cleaned = re.sub(r"[ \t\u00a0\u202f]*\x00", "", CITATION.sub(check, answer))
     return cleaned.strip(), kept
