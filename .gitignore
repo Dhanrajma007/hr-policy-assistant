@@ -3,6 +3,9 @@ __pycache__/
 .pytest_cache/
 data/
 logs/
+evals/results/
 .env
 *.env
 .secrets/
+.vscode/
+.idea/
